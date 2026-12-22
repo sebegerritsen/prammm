@@ -1,0 +1,57 @@
+# Copy to %APPDATA%\prammm\config.toml (Prammm writes a default there on first use).
+# Run `prammm config --edit` to open the real one.
+
+# One subfolder per client. A subfolder whose name appears in the meeting title
+# receives the transcript in its "meetings" folder.
+clients_root = 'C:\Users\you\Documents\Clients'
+
+# Transcripts that match no client and are not internal.
+inbox = 'C:\Users\you\Documents\Meetings\_inbox'
+
+# Meetings organised inside your company that match no client.
+internal_folder = 'C:\Users\you\Documents\Meetings\Internal'
+
+# Your company's Microsoft 365 tenant id(s). `dsregcmd /status` shows it as TenantId,
+# and `prammm doctor tenants` lists the tenants of your recent meetings.
+internal_tenant_ids = ["00000000-0000-0000-0000-000000000000"]
+
+# Client folder names that are never matched (too generic).
+ignore_folders = ["New folder"]
+
+# Folders that must never receive transcripts, for example folders shared with others.
+# Matching meetings go to the inbox instead.
+exclude = ['C:\Users\you\Documents\Clients\Shared Client']
+
+# Delete recordings older than this many days. Transcripts are kept. 0 keeps recordings.
+retention_days = 14
+
+# Read the meeting title and organizer from Outlook (classic Outlook, only when it is open).
+outlook_fallback = true
+
+# The language of the window, menu and notifications: "en", "nl" or "system" (the computer's).
+language = "system"
+
+# Words in a meeting title or organizer that point to a folder the title doesn't name.
+[[alias]]
+match = ["ACME", "Acme Corp"]
+folder = "Acme Corporation"      # under clients_root, or a full path
+
+# A short summary and a suggested title. The suggested title is used only when the calendar
+# has none; it never picks the folder.
+[summary]
+enabled = true
+# "system" is the language of this computer; otherwise the name of a language, such as "Dutch".
+language = "system"
+# engine = "local": Prammm runs llama.cpp on this PC while it writes a summary. Nothing leaves the PC.
+engine = "local"
+model_file = "Qwen3.5-4B-Q4_K_M.gguf"   # in %LOCALAPPDATA%\prammm\models, or a full path
+# gpu_layers = 99       # layers on the GPU; unset lets llama.cpp decide
+# num_ctx = 32768       # context window, in tokens
+# max_chars = 60000     # longer transcripts are summarised in parts first
+
+# engine = "server": an OpenAI-compatible server. For Ollama, give it a 32K context
+# (OLLAMA_CONTEXT_LENGTH=32768).
+# engine = "server"
+# url = "http://127.0.0.1:11434/v1"
+# model = "qwen3.5:9b"
+# api_key_env = "MY_LLM_KEY"   # the environment variable with the key, when the server needs one

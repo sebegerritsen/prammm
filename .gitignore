@@ -1,0 +1,7 @@
+/target
+*.wav
+*.opus
+/dist/
+/dist-installer/
+/llama.zip
+/dist-macos/

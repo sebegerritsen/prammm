@@ -1,0 +1,126 @@
+name: build
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Stage files
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dist = 'dist'
+          New-Item -ItemType Directory -Force $dist | Out-Null
+          foreach ($exe in 'prammm.exe', 'prammm-tray.exe', 'prammm-ui.exe') {
+            Copy-Item "target\release\$exe" $dist
+          }
+          Copy-Item scripts\fetch-models.ps1 $dist
+          Copy-Item LICENSE $dist\LICENSE.txt
+          Copy-Item THIRD-PARTY-NOTICES.txt $dist
+          # llama.cpp's server (Vulkan build), so the installer needs no download for it.
+          # The newest release with a Windows Vulkan build ("latest" is a release without binaries; the bNNNN builds are pre-releases).
+          $releases = gh api "repos/ggml-org/llama.cpp/releases?per_page=30" | ConvertFrom-Json
+          $release = $releases | Where-Object { ($_.assets.name -match '-bin-win-vulkan-x64\.zip$') } | Select-Object -First 1
+          if (-not $release) { throw "No recent llama.cpp release has a Windows Vulkan build" }
+          $asset = $release.assets | Where-Object { $_.name -match '-bin-win-vulkan-x64\.zip$' } | Select-Object -First 1
+          Invoke-WebRequest $asset.browser_download_url -OutFile llama.zip
+          if ($asset.digest -match '^sha256:(.+)$' -and (Get-FileHash llama.zip).Hash -ne $Matches[1].ToUpper()) {
+            throw "llama.cpp download is damaged"
+          }
+          Expand-Archive llama.zip "$dist\llama"
+          $server = Get-ChildItem "$dist\llama" -Filter llama-server.exe -Recurse | Select-Object -First 1
+          if ($server.DirectoryName -ne (Resolve-Path "$dist\llama").Path) {
+            Get-ChildItem $server.DirectoryName | Move-Item -Destination "$dist\llama"
+          }
+          Set-Content "$dist\llama\VERSION" $release.tag_name
+          Write-Host "llama.cpp $($release.tag_name)"
+
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          & $iscc "/DAppVersion=$version" "/DSourceDir=$PWD\dist" installer\prammm.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Prammm-Setup
+          path: dist-installer/*.exe
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist-installer/*.exe --generate-notes
+
+  macos:
+    # Apple Silicon. Process taps (the call audio) need macOS 14.4 on the Macs it runs on.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: App and disk image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/make-macos-app.sh --no-build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Prammm-macOS
+          path: dist-macos/*.dmg
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # The Windows job creates the release; wait for it (up to 30 minutes).
+        run: |
+          for i in $(seq 1 60); do
+            gh release view "${{ github.ref_name }}" >/dev/null 2>&1 && break
+            sleep 30
+          done
+          gh release upload "${{ github.ref_name }}" dist-macos/*.dmg

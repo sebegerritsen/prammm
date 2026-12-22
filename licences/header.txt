@@ -1,0 +1,19 @@
+THIRD-PARTY NOTICES
+
+Prammm includes or downloads the parts below. Each keeps its own licence.
+
+Bundled with the app
+  - Rust crates, and the native speech recognition libraries: listed below.
+  - Schibsted Grotesk font, SIL Open Font License 1.1: assets/fonts/SchibstedGrotesk-OFL.txt,
+    included below.
+  - llama.cpp's llama-server, MIT License: its LICENSE files are next to it (Windows: the llama
+    folder; Mac: Contents/Resources/llama-licences).
+
+Downloaded from their publishers when Prammm is installed or first started
+  - NVIDIA Parakeet TDT 0.6B v3, by NVIDIA, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/):
+    https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+    Used in the int8 ONNX conversion from https://github.com/k2-fsa/sherpa-onnx.
+  - Qwen3.5-4B, by the Qwen team, Apache License 2.0, in the GGUF conversion by Unsloth:
+    https://huggingface.co/unsloth/Qwen3.5-4B-GGUF
+  - Silero VAD, by the Silero team, MIT License: https://github.com/snakers4/silero-vad
+
