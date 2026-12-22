@@ -4,8 +4,12 @@
 #   scripts/make-macos-app.sh --no-build package the existing release build
 # llama.cpp's llama-server (Metal build) goes inside the app, so summaries need no download;
 # the models are downloaded on first start (scripts/fetch-models.sh, in Terminal).
-# The app is signed ad hoc, not with an Apple Developer ID: the first start needs
-# right-click > Open (or System Settings > Privacy & Security > Open Anyway).
+# Signing, from the environment (CI sets both, see .github/workflows/build.yml):
+#   MACOS_SIGN_IDENTITY   a "Developer ID Application" identity in the keychain. Without it the
+#                         app is signed ad hoc: fine on this Mac, blocked by Gatekeeper on others.
+#   MACOS_NOTARY_PROFILE  a `notarytool store-credentials` profile: Apple checks the disk image
+#                         and its ticket is attached. MACOS_NOTARY_KEYCHAIN is the keychain that
+#                         holds the profile, if not the default one.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
@@ -90,12 +94,27 @@ echo "$tag" > "$licences/VERSION"
 rm -rf "$unpacked" "$archive"
 echo "llama.cpp $tag"
 
-# Sign everything ad hoc (Apple Silicon runs nothing unsigned), inside out.
-find "$llama" -type f -exec codesign --force --sign - {} \;
+# Sign everything (Apple Silicon runs nothing unsigned), inside out. Notarization requires the
+# hardened runtime and a timestamp; under that runtime only programs with the entitlement may
+# use the microphone, so Prammm's own programs get it and llama-server doesn't.
+identity="${MACOS_SIGN_IDENTITY:--}"
+notary_profile="${MACOS_NOTARY_PROFILE:-}"
+if [ "$identity" = "-" ] && [ -n "$notary_profile" ]; then
+    echo "Notarization needs MACOS_SIGN_IDENTITY too" >&2
+    exit 1
+fi
+sign=(codesign --force --sign "$identity")
+if [ "$identity" != "-" ]; then
+    sign+=(--options runtime --timestamp)
+fi
+entitlements=(--entitlements installer/macos/entitlements.plist)
+while IFS= read -r -d '' file; do
+    "${sign[@]}" "$file"
+done < <(find "$llama" -type f -print0)
 for exe in prammm prammm-ui prammm-tray; do
-    codesign --force --sign - "$app/Contents/MacOS/$exe"
+    "${sign[@]}" "${entitlements[@]}" "$app/Contents/MacOS/$exe"
 done
-codesign --force --sign - "$app"
+"${sign[@]}" "${entitlements[@]}" "$app"
 codesign --verify --deep --strict "$app"
 # Both start from inside the bundle (libraries found, signatures accepted).
 "$llama/llama-server" --version
@@ -109,9 +128,38 @@ python3 -m venv "$venv"
 "$venv/bin/pip" install --quiet --disable-pip-version-check dmgbuild==2.0.0
 "$venv/bin/dmgbuild" -s installer/macos/dmg-settings.py -D app="$app" Prammm "$dmg"
 rm -rf "$venv"
+
+if [ "$identity" != "-" ]; then
+    codesign --force --timestamp --sign "$identity" "$dmg"
+fi
+if [ -n "$notary_profile" ]; then
+    # Apple checks the image and the app in it. Usually minutes; an account's first can take hours.
+    notary=(--keychain-profile "$notary_profile")
+    if [ -n "${MACOS_NOTARY_KEYCHAIN:-}" ]; then
+        notary+=(--keychain "$MACOS_NOTARY_KEYCHAIN")
+    fi
+    result="$out/notary.json"
+    xcrun notarytool submit "$dmg" "${notary[@]}" --wait --timeout 3h --output-format json > "$result" || true
+    cat "$result"
+    field() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))' "$result" "$1" 2>/dev/null || true; }
+    if [ "$(field status)" != "Accepted" ]; then
+        echo "Apple did not accept the disk image" >&2
+        id=$(field id)
+        [ -z "$id" ] || xcrun notarytool log "$id" "${notary[@]}" >&2 || true
+        exit 1
+    fi
+    rm "$result"
+    xcrun stapler staple "$dmg"
+    xcrun stapler validate "$dmg"
+fi
+
 # The app survived the copy: its signature still holds inside the image.
 mount=$(mktemp -d)
 hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount" >/dev/null
 codesign --verify --deep --strict "$mount/Prammm.app"
+if [ -n "$notary_profile" ]; then
+    # What Gatekeeper decides on a user's Mac.
+    spctl --assess --type execute --verbose=2 "$mount/Prammm.app"
+fi
 hdiutil detach "$mount" >/dev/null
 echo "Built $dmg"

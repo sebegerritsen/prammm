@@ -41,14 +41,14 @@ const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" 
  <g fill="${PAGE}">${holes}</g>
  <g fill="${CREAM}" font-size="13.5">
   <g transform="translate(40 0)">
-   <text y="370" font-weight="700" font-size="15">De eerste keer geblokkeerd?</text>
-   <text y="392">Ga naar Systeeminstellingen &gt;</text>
-   <text y="411">Privacy en beveiliging: <tspan font-weight="700">Open toch</tspan></text>
+   <text y="370" font-weight="700" font-size="15">Open daarna Prammm</text>
+   <text y="392">Je vindt het bovenin je scherm,</text>
+   <text y="411">in de menubalk. Niet in het Dock.</text>
   </g>
   <g transform="translate(362 0)">
-   <text y="370" font-weight="700" font-size="15">Blocked the first time?</text>
-   <text y="392">Go to System Settings &gt;</text>
-   <text y="411">Privacy &amp; Security: <tspan font-weight="700">Open Anyway</tspan></text>
+   <text y="370" font-weight="700" font-size="15">Then open Prammm</text>
+   <text y="392">Find it at the top of your screen,</text>
+   <text y="411">in the menu bar. Not in the Dock.</text>
   </g>
  </g>
 </svg>`;

@@ -61,14 +61,14 @@ Prammm also runs on Macs with Apple Silicon and **macOS 14.4 or later**. It work
 Windows, with these differences:
 
 - **Install:** open `Prammm-<version>.dmg` from the
-  [latest release](https://github.com/sebegerritsen/prammm/releases/latest) and drag Prammm to Applications. The app is not signed with an Apple
-  Developer ID yet, so the first start is blocked: open **System Settings > Privacy & Security**
-  and click **Open Anyway** under the message about Prammm. Prammm then lives in the menu bar
+  [latest release](https://github.com/sebegerritsen/prammm/releases/latest) and drag Prammm to Applications. Releases after 0.1.0 are signed and checked by Apple
+  (notarized), so macOS lets them start. Prammm then lives in the menu bar
   (no Dock icon), starts at login, and downloads the models (about 3.4 GB) in the background on
   its first start; **Download models** in its menu resumes a broken download.
 - **Permissions:** the first call asks for the **Microphone** (your side) and for
   **System Audio Recording Only** (the others). Without the second one the "Others" channel
   stays silent. Both are in System Settings > Privacy & Security if you said no by mistake.
+  Coming from 0.1.0, macOS asks for both once more, because the signature changed.
 - **Call audio:** the right channel is everything played on the Mac by any app but Prammm
   (a Core Audio tap), so mute other sound during calls.
 - **Echo:** on laptop speakers the mic also hears the others. Before transcribing, Prammm
@@ -83,7 +83,9 @@ Windows, with these differences:
   server.
 - **From the repo:** `scripts/make-macos-app.sh` builds `dist-macos/Prammm.app` and the disk image.
   The disk image's window is laid out in `installer/macos/dmg-settings.py`; its background is drawn
-  by `assets/make-dmg-background.js`.
+  by `assets/make-dmg-background.js`. Signing and notarization are off unless
+  `MACOS_SIGN_IDENTITY` and `MACOS_NOTARY_PROFILE` are set (see the script); the build workflow
+  sets them from the repository's secrets.
 
 ## Window
 

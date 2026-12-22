@@ -110,10 +110,67 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
+      # Signs with an Apple Developer ID and has Apple check the disk image (notarization), with
+      # four repository secrets: MACOS_CERTIFICATE (the .p12 with certificate and key, base64),
+      # MACOS_CERTIFICATE_PASSWORD, APPLE_ID and APPLE_APP_PASSWORD (an app-specific password).
+      # Pull requests never see them and are signed ad hoc. A release must be signed.
+      - name: Signing certificate
+        if: github.event_name != 'pull_request'
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          missing=
+          for name in MACOS_CERTIFICATE MACOS_CERTIFICATE_PASSWORD APPLE_ID APPLE_APP_PASSWORD; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              echo "::error::A release must be signed; missing secrets:$missing"
+              exit 1
+            fi
+            echo "::warning::Signed ad hoc; missing secrets:$missing"
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_password=$(openssl rand -hex 24)
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          p12="$RUNNER_TEMP/certificate.p12"
+          printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$p12"
+          security import "$p12" -k "$keychain" -f pkcs12 -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm "$p12"
+          # Apple's intermediate certificate, which the exported file may lack.
+          curl -sSL --fail -o "$RUNNER_TEMP/DeveloperIDG2CA.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -n 1)
+          if [ -z "$identity" ]; then
+            echo "::error::MACOS_CERTIFICATE holds no valid Developer ID Application certificate with its key"
+            exit 1
+          fi
+          # The team is the part in brackets at the end of the certificate's name.
+          team=$(printf '%s' "$identity" | sed -n 's/.*(\([A-Z0-9]*\))$/\1/p')
+          # Checks the Apple ID and password with Apple as well.
+          xcrun notarytool store-credentials prammm --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$team" --keychain "$keychain"
+          {
+            echo "MACOS_SIGN_IDENTITY=$identity"
+            echo "MACOS_NOTARY_PROFILE=prammm"
+            echo "MACOS_NOTARY_KEYCHAIN=$keychain"
+          } >> "$GITHUB_ENV"
+
       - name: App and disk image
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/make-macos-app.sh --no-build
+
+      - name: Remove the signing certificate
+        if: always() && github.event_name != 'pull_request'
+        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
         with:
