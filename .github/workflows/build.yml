@@ -135,21 +135,49 @@ jobs:
             exit 0
           fi
           keychain="$RUNNER_TEMP/signing.keychain-db"
+          # Imports a file; an item that is there already is fine (an exported .p12 can hold a
+          # certificate twice, or Apple's intermediate). Anything else, like a wrong password, fails.
+          import() {
+            local message
+            if message=$(security import "$@" -k "$keychain" -T /usr/bin/codesign 2>&1); then
+              echo "$message"
+            elif [[ "$message" == *"already exists"* ]]; then
+              echo "Part of $(basename "$1") was in the keychain already"
+            else
+              echo "::error::Cannot import $(basename "$1"): $message"
+              return 1
+            fi
+          }
+          signing_identity() {
+            security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -n 1
+          }
           keychain_password=$(openssl rand -hex 24)
           security create-keychain -p "$keychain_password" "$keychain"
           security set-keychain-settings "$keychain"
           security unlock-keychain -p "$keychain_password" "$keychain"
           p12="$RUNNER_TEMP/certificate.p12"
           printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$p12"
-          security import "$p12" -k "$keychain" -f pkcs12 -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          rm "$p12"
+          import "$p12" -f pkcs12 -P "$MACOS_CERTIFICATE_PASSWORD"
           # Apple's intermediate certificate, which the exported file may lack.
           curl -sSL --fail -o "$RUNNER_TEMP/DeveloperIDG2CA.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
-          security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$keychain"
+          import "$RUNNER_TEMP/DeveloperIDG2CA.cer"
+          if [ -z "$(signing_identity)" ]; then
+            # The import stopped halfway: take the key and the certificates out one by one.
+            parts="$RUNNER_TEMP/certificate-parts"
+            mkdir -m 700 "$parts"
+            /usr/bin/openssl pkcs12 -in "$p12" -passin env:MACOS_CERTIFICATE_PASSWORD -nodes -out "$parts/all.pem"
+            awk -v dir="$parts" '/^-----BEGIN/ { file = sprintf("%s/part-%d.pem", dir, ++n) } file { print > file } /^-----END/ { close(file); file = "" }' "$parts/all.pem"
+            for part in "$parts"/part-*.pem; do
+              import "$part"
+            done
+            rm -r "$parts"
+          fi
+          rm "$p12"
           security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -n 1)
+          identity=$(signing_identity)
           if [ -z "$identity" ]; then
+            security find-identity -p codesigning "$keychain"
             echo "::error::MACOS_CERTIFICATE holds no valid Developer ID Application certificate with its key"
             exit 1
           fi
@@ -170,7 +198,9 @@ jobs:
 
       - name: Remove the signing certificate
         if: always() && github.event_name != 'pull_request'
-        run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+        run: |
+          rm -rf "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/certificate-parts"
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
         with:
