@@ -81,7 +81,14 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" dist-installer/*.exe --generate-notes
+        shell: bash
+        # A release made on github.com exists already: only add the installer to it.
+        run: |
+          if gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then
+            gh release upload "${{ github.ref_name }}" dist-installer/*.exe --clobber
+          else
+            gh release create "${{ github.ref_name }}" dist-installer/*.exe --generate-notes
+          fi
 
   macos:
     # Apple Silicon. Process taps (the call audio) need macOS 14.4 on the Macs it runs on.
