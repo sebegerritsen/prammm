@@ -5,6 +5,8 @@
 ; The models (about 3.4 GB) are downloaded on the installer's own download page (file, MB done)
 ; and moved into %LOCALAPPDATA%\prammm\models after the install. "Download models" in the Start
 ; menu runs fetch-models.ps1 for anything still missing.
+; Prammm updates itself with /VERYSILENT /update=1 (src/update.rs): that replaces the programs
+; and nothing else, and Prammm starts itself again.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -65,18 +67,19 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
   Flags: deletevalue
 ; Start at logon (current user only), as install.ps1 does.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; \
-  ValueName: "Prammm"; ValueData: """{app}\prammm-tray.exe"""; Flags: uninsdeletevalue
+  ValueName: "Prammm"; ValueData: """{app}\prammm-tray.exe"""; Flags: uninsdeletevalue; Check: not Updating
 
 [Run]
 Filename: "{app}\prammm.exe"; Parameters: "connect-claude"; StatusMsg: "Connecting Claude..."; \
-  Tasks: claude; Flags: runhidden waituntilterminated
-Filename: "{app}\prammm-tray.exe"; Description: "Start Prammm"; Flags: nowait postinstall
+  Tasks: claude; Flags: runhidden waituntilterminated; Check: not Updating
+Filename: "{app}\prammm-tray.exe"; Description: "Start Prammm"; Flags: nowait postinstall; Check: not Updating
 
 [UninstallRun]
 Filename: "{app}\prammm.exe"; Parameters: "connect-claude --remove"; Flags: runhidden; RunOnceId: "DisconnectClaude"
 Filename: "taskkill.exe"; Parameters: "/F /IM prammm-tray.exe /IM prammm-ui.exe /IM prammm.exe"; Flags: runhidden; RunOnceId: "StopPrammm"
 
 [UninstallDelete]
+Type: files; Name: "{app}\prammm*.exe.old*"
 Type: filesandordirs; Name: "{app}\llama"
 
 [Messages]
@@ -92,6 +95,60 @@ const
 var
   DownloadPage: TDownloadWizardPage;
   ModelsFailed: Boolean;
+  // The programs that were moved aside, by their number in ProgramName; '' if there was none.
+  MovedTo: array[0..2] of String;
+
+// Started by Prammm itself to install an update.
+function Updating: Boolean;
+begin
+  Result := ExpandConstant('{param:update|0}') = '1';
+end;
+
+function ProgramName(Index: Integer): String;
+begin
+  case Index of
+    0: Result := ExpandConstant('{app}\prammm.exe');
+    1: Result := ExpandConstant('{app}\prammm-tray.exe');
+  else
+    Result := ExpandConstant('{app}\prammm-ui.exe');
+  end;
+end;
+
+// Windows can't replace a program that runs, but it can rename it. The tray waits for this
+// installer, and Claude may be using prammm.exe: both go on with the renamed file. Prammm
+// deletes those files later.
+procedure MoveProgramsAside;
+var
+  I, N: Integer;
+  Old: String;
+begin
+  for I := 0 to 2 do
+  begin
+    if not FileExists(ProgramName(I)) then
+      continue;
+    for N := 1 to 20 do
+    begin
+      // Still there when it still runs from an earlier update.
+      Old := ProgramName(I) + '.old' + IntToStr(N);
+      DeleteFile(Old);
+      if not FileExists(Old) and RenameFile(ProgramName(I), Old) then
+      begin
+        MovedTo[I] := Old;
+        break;
+      end;
+    end;
+  end;
+end;
+
+// An update that stopped halfway: put the old programs back.
+procedure DeinitializeSetup;
+var
+  I: Integer;
+begin
+  for I := 0 to 2 do
+    if (MovedTo[I] <> '') and not FileExists(ProgramName(I)) then
+      RenameFile(MovedTo[I], ProgramName(I));
+end;
 
 function ModelsDir: String;
 begin
@@ -143,6 +200,8 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   MoveFromScribe;
+  if Updating then
+    MoveProgramsAside;
   Result := '';
 end;
 
@@ -152,7 +211,7 @@ begin
   Result := True;
   if CurPageID = wpReady then
     MoveFromScribe;
-  if (CurPageID <> wpReady) or not WizardIsTaskSelected('models') then
+  if (CurPageID <> wpReady) or Updating or not WizardIsTaskSelected('models') then
     exit;
   if not (NeedQwen or NeedParakeet or NeedVad) then
     exit;

@@ -35,6 +35,8 @@ pub struct Config {
     pub record_shortcut: String,
     /// The language of the window, menu and notifications: "system", "en" or "nl".
     pub language: String,
+    /// Install new versions of Prammm by itself, between calls.
+    pub auto_update: bool,
     #[serde(rename = "alias")]
     pub aliases: Vec<Alias>,
     pub summary: SummaryConfig,
@@ -130,6 +132,7 @@ impl Default for Config {
             watch_apps: crate::sessions::APP_SETTINGS.iter().map(|s| s.to_string()).collect(),
             record_shortcut: DEFAULT_SHORTCUT.into(),
             language: crate::lang::SYSTEM.into(),
+            auto_update: true,
             aliases: Vec::new(),
             summary: SummaryConfig::default(),
         }
@@ -263,6 +266,9 @@ record_shortcut = {shortcut}
 # The language of the window, menu and notifications: "en", "nl" or "system" (the computer's).
 language = {app_language}
 
+# Prammm looks on GitHub for a new version of itself and installs it, never during a call.
+auto_update = {auto_update}
+
 # Words in a meeting title or organizer that point to a folder that the title doesn't name.
 {aliases}
 # A short summary and a suggested title. The suggested title is used only when the calendar
@@ -296,6 +302,7 @@ api_key_env = {api_key_env}
         watch_apps = value(&config.watch_apps),
         shortcut = value(&config.record_shortcut),
         app_language = value(&config.language),
+        auto_update = config.auto_update,
         enabled = s.enabled,
         language = value(&s.language),
         model_file = value(&s.model_file),
@@ -329,6 +336,7 @@ mod tests {
         let parsed: Config = toml::from_str("retention_days = 7\n").unwrap();
         assert!(parsed.watch_apps.iter().any(|a| a == "Zoom"));
         assert_eq!(parsed.record_shortcut, DEFAULT_SHORTCUT);
+        assert!(parsed.auto_update);
     }
 
     #[test]
@@ -343,6 +351,7 @@ mod tests {
             watch_apps: vec!["Teams".into()],
             record_shortcut: String::new(),
             language: "nl".into(),
+            auto_update: false,
             aliases: vec![
                 Alias { words: vec!["ab".into(), "a b".into()], folder: "Alpha Beta".into() },
                 Alias { words: vec!["z".into()], folder: PathBuf::from(r"D:\Zeta") },

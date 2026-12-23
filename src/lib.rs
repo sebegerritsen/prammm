@@ -21,4 +21,5 @@ pub mod shortcut;
 pub mod sessions;
 pub mod summarize;
 pub mod transcribe;
+pub mod update;
 pub mod windows_titles;

@@ -2,7 +2,6 @@
 //! that downloads its models the first time.
 
 use std::fs::File;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
@@ -11,6 +10,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEventMask};
 use objc2_foundation::NSDefaultRunLoopMode;
 
+use prammm::update::app_bundle;
 use prammm::{paths, tr};
 
 pub const CAN_DOWNLOAD_MODELS: bool = true;
@@ -71,13 +71,6 @@ pub fn confirm(question: &str) -> bool {
         == rfd::MessageDialogResult::Custom(yes)
 }
 
-/// `/Applications/Prammm.app` when this program runs from an app bundle.
-fn app_bundle() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let bundle = exe.parent()?.parent()?.parent()?;
-    (bundle.extension()? == "app").then(|| bundle.to_path_buf())
-}
-
 /// A LaunchAgent that opens the app at login. Rewritten when the app moved.
 fn start_at_login(bundle: &std::path::Path) -> Result<()> {
     let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("no home folder"))?;
@@ -124,10 +117,24 @@ pub fn models_missing() -> bool {
         .is_file()
 }
 
+/// The download script runs from the app, and a second one next to it would damage the files.
+pub fn downloading_models() -> bool {
+    DOWNLOADING.load(Ordering::SeqCst)
+}
+
+/// The meetings window holds this lock while it is open.
+pub fn window_open() -> bool {
+    File::options()
+        .write(true)
+        .open(paths::local_dir().join("ui.lock"))
+        .is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+}
+
+static DOWNLOADING: AtomicBool = AtomicBool::new(false);
+
 /// Runs `fetch-models.sh` (in the app's Resources) in the background, with its output in
 /// the logs folder, and says when it is done. Running it again resumes the download.
 pub fn download_models() {
-    static RUNNING: AtomicBool = AtomicBool::new(false);
     let script = std::env::current_exe()
         .ok()
         .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources").join("fetch-models.sh")))
@@ -136,7 +143,7 @@ pub fn download_models() {
         notify(&tr!("The download script is missing; install Prammm again.", "Het downloadscript ontbreekt; installeer Prammm opnieuw."));
         return;
     };
-    if RUNNING.swap(true, Ordering::SeqCst) {
+    if DOWNLOADING.swap(true, Ordering::SeqCst) {
         notify(&tr!("The models are already being downloaded.", "De modellen worden al gedownload."));
         return;
     }
@@ -156,7 +163,7 @@ pub fn download_models() {
     let mut child = match spawned {
         Ok(child) => child,
         Err(e) => {
-            RUNNING.store(false, Ordering::SeqCst);
+            DOWNLOADING.store(false, Ordering::SeqCst);
             warn!("cannot start the model download: {e}");
             notify(&tr!("Could not start the model download (see the log).", "De download van de modellen is niet gestart (zie het logboek)."));
             return;
@@ -165,7 +172,7 @@ pub fn download_models() {
     info!("downloading the models; progress in {}", log_path.display());
     std::thread::spawn(move || {
         let ok = child.wait().is_ok_and(|s| s.success());
-        RUNNING.store(false, Ordering::SeqCst);
+        DOWNLOADING.store(false, Ordering::SeqCst);
         if ok {
             info!("models downloaded");
             notify(&tr!("Prammm's models are ready.", "De modellen van Prammm zijn klaar."));

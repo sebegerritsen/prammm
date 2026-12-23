@@ -34,6 +34,9 @@ pub enum Command {
     DiscardCurrent,
     /// Record the mic and all audio now, whatever app is in use, until stopped.
     RecordNow,
+    /// Quit to install an update, but only when nothing is going on: no call, no recording, no
+    /// transcription. Otherwise this does nothing.
+    QuitForUpdate,
     Quit,
 }
 
@@ -384,7 +387,10 @@ pub fn run(commands: Receiver<Command>, status: Sender<Status>, notify: Notify) 
     loop {
         match commands.recv_timeout(POLL_INTERVAL) {
             Ok(command) => {
-                info!("command {command:?}");
+                // Asked again and again until it suits.
+                if command != Command::QuitForUpdate {
+                    info!("command {command:?}");
+                }
                 let now = clock.elapsed();
                 match command {
                     Command::Pause => {
@@ -444,6 +450,14 @@ pub fn run(commands: Receiver<Command>, status: Sender<Status>, notify: Notify) 
                                     notify(&tr!("Could not start recording: {e}", "Opnemen is niet gestart: {e}"));
                                 }
                             }
+                        }
+                    }
+                    Command::QuitForUpdate => {
+                        // Not while paused either: a restart would start recording again.
+                        let quiet = current.is_none() && worker.job.is_none() && !paused;
+                        if quiet && poll_errors == 0 && !last_call.in_call() {
+                            info!("service stopped for an update");
+                            return Ok(());
                         }
                     }
                     Command::Quit => {

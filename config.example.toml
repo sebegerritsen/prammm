@@ -31,6 +31,9 @@ outlook_fallback = true
 # The language of the window, menu and notifications: "en", "nl" or "system" (the computer's).
 language = "system"
 
+# Prammm looks on GitHub for a new version of itself and installs it, never during a call.
+auto_update = true
+
 # Words in a meeting title or organizer that point to a folder the title doesn't name.
 [[alias]]
 match = ["ACME", "Acme Corp"]
