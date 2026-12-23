@@ -7,7 +7,7 @@
 use std::collections::hash_map::RandomState;
 use std::fs::File;
 use std::hash::{BuildHasher, Hasher};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::TcpListener;
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
@@ -191,6 +191,47 @@ const REINSTALL: &str = if cfg!(windows) {
     "choose Download models in Prammm's menu"
 };
 
+/// One way to run llama-server. When it stops while loading the model, the next way is tried.
+struct Attempt {
+    /// For the log: what is different from the normal way.
+    name: &'static str,
+    env: &'static [(&'static str, &'static str)],
+    cpu_only: bool,
+}
+
+/// llama.cpp compiles its Metal kernels on the user's Mac, so a llama.cpp build can fail on an
+/// older macOS or a newer chip than it was tested on. The bfloat and tensor kernels are the
+/// usual ones to fail, and the model runs on the GPU without them. The processor always works,
+/// only slower.
+const ATTEMPTS: &[Attempt] = &[
+    Attempt { name: "normal", env: &[], cpu_only: false },
+    #[cfg(target_os = "macos")]
+    Attempt {
+        name: "without the newest GPU functions",
+        env: &[("GGML_METAL_BF16_DISABLE", "1"), ("GGML_METAL_TENSOR_DISABLE", "1")],
+        cpu_only: false,
+    },
+    Attempt {
+        name: "on the processor",
+        // No Metal devices: with one, its kernels are compiled even if it isn't used.
+        env: &[("GGML_METAL_DEVICES", "0")],
+        cpu_only: true,
+    },
+];
+
+/// Why a start failed.
+enum StartError {
+    /// llama-server stopped by itself; another way to run it may work.
+    Stopped(anyhow::Error),
+    Other(anyhow::Error),
+}
+
+impl<E: Into<anyhow::Error>> From<E> for StartError {
+    fn from(e: E) -> Self {
+        Self::Other(e.into())
+    }
+}
+
 /// llama-server running one model on a localhost port, stopped on drop.
 struct LocalServer {
     child: Child,
@@ -212,15 +253,43 @@ impl LocalServer {
                 model.display()
             );
         }
-        let port = free_port()?;
-        let key = random_key();
         let log_path = paths::local_dir().join("logs").join("llama-server.log");
         if let Some(dir) = log_path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let log = File::create(&log_path)?;
+        File::create(&log_path)?;
 
-        let mut command = Command::new(&exe);
+        let mut first_error = None;
+        for attempt in ATTEMPTS {
+            match Self::start_attempt(&exe, model, config, agent, &log_path, attempt) {
+                Ok(server) => return Ok(server),
+                Err(StartError::Other(e)) => return Err(e),
+                Err(StartError::Stopped(e)) => {
+                    warn!("summary: llama-server ({}): {e:#}", attempt.name);
+                    // The first error is the one to solve; the later ways are only a way around it.
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+        Err(first_error.unwrap_or_else(|| anyhow!("llama-server did not start")))
+    }
+
+    fn start_attempt(
+        exe: &Path,
+        model: &Path,
+        config: &SummaryConfig,
+        agent: &ureq::Agent,
+        log_path: &Path,
+        attempt: &Attempt,
+    ) -> Result<Self, StartError> {
+        let port = free_port()?;
+        let key = random_key();
+        // One log for all attempts, so the first failure stays readable.
+        let mut log = File::options().append(true).open(log_path)?;
+        writeln!(log, "--- {}", attempt.name)?;
+        let log_start = log.metadata()?.len();
+
+        let mut command = Command::new(exe);
         command
             .arg("--model")
             .arg(model)
@@ -228,7 +297,10 @@ impl LocalServer {
             .args(["--api-key", &key])
             .args(["--ctx-size", &config.num_ctx.to_string()])
             .args(["--parallel", "1", "--jinja"]);
-        if let Some(layers) = config.gpu_layers {
+        command.envs(attempt.env.iter().copied());
+        if attempt.cpu_only {
+            command.args(["--device", "none"]);
+        } else if let Some(layers) = config.gpu_layers {
             command.args(["--n-gpu-layers", &layers.to_string()]);
         }
         let child = command
@@ -244,10 +316,10 @@ impl LocalServer {
         let started = Instant::now();
         loop {
             if let Some(status) = server.child.try_wait()? {
-                bail!(
+                return Err(StartError::Stopped(anyhow!(
                     "llama-server stopped while loading the model ({status}): {}",
-                    last_lines(&log_path, 5)
-                );
+                    failure_cause(&log_text(log_path, log_start))
+                )));
             }
             let health = agent
                 .get(format!("http://127.0.0.1:{port}/health"))
@@ -256,17 +328,18 @@ impl LocalServer {
                 break;
             }
             if started.elapsed() > START_TIMEOUT {
-                bail!(
+                return Err(StartError::Other(anyhow!(
                     "llama-server did not load the model in {} s: {}",
                     START_TIMEOUT.as_secs(),
-                    last_lines(&log_path, 5)
-                );
+                    last_lines(&log_text(log_path, log_start), 5)
+                )));
             }
             thread::sleep(Duration::from_millis(500));
         }
         info!(
-            "summary: llama-server ready in {:.0} s",
-            started.elapsed().as_secs_f64()
+            "summary: llama-server ready in {:.0} s ({})",
+            started.elapsed().as_secs_f64(),
+            attempt.name
         );
         Ok(server)
     }
@@ -396,13 +469,35 @@ fn random_key() -> String {
         .collect()
 }
 
-/// The end of the server's log, for an error message. The log holds no transcript text.
-fn last_lines(path: &Path, n: usize) -> String {
-    let mut text = String::new();
-    if let Ok(mut file) = File::open(path) {
-        let _ = file.read_to_string(&mut text);
+/// The server's log from `start` on. The log holds no transcript text.
+fn log_text(path: &Path, start: u64) -> String {
+    let mut bytes = Vec::new();
+    if let Ok(mut file) = File::open(path)
+        && file.seek(SeekFrom::Start(start)).is_ok()
+    {
+        let _ = file.read_to_end(&mut bytes);
     }
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// The first errors in the server's log. llama-server ends with a few lines that only say that
+/// loading failed; what went wrong is in the first ones.
+fn failure_cause(log: &str) -> String {
+    let errors: Vec<&str> = log
+        .lines()
+        .filter(|l| {
+            let l = l.to_lowercase();
+            l.contains("error") || l.contains("failed")
+        })
+        .take(3)
+        .map(str::trim)
+        .collect();
+    if errors.is_empty() { last_lines(log, 5) } else { errors.join(" | ") }
+}
+
+/// The end of the server's log, for an error message.
+fn last_lines(log: &str, n: usize) -> String {
+    let lines: Vec<&str> = log.lines().filter(|l| !l.trim().is_empty()).collect();
     let tail = lines[lines.len().saturating_sub(n)..].join(" | ");
     if tail.is_empty() { "no output".into() } else { tail }
 }
@@ -427,6 +522,24 @@ mod tests {
         assert_eq!(body["response_format"]["type"], "json_schema");
         assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
         assert_eq!(body["messages"][1]["content"], "user");
+    }
+
+    #[test]
+    fn the_cause_of_a_failed_start_is_its_first_error() {
+        let log = "I loading model\nE failed to build 'unary' library: Error Domain=MTLLibraryErrorDomain\n\
+                   E failed to create library\nE failed to initialize the context\n\
+                   E failed to load model\nI cleaning up before exit...\n";
+        let cause = failure_cause(log);
+        assert!(cause.starts_with("E failed to build 'unary' library"));
+        assert!(!cause.contains("failed to load model"));
+        assert_eq!(failure_cause("one\n\ntwo\n"), "one | two");
+        assert_eq!(failure_cause(""), "no output");
+    }
+
+    #[test]
+    fn the_last_way_to_start_needs_no_gpu() {
+        assert!(!ATTEMPTS[0].cpu_only);
+        assert!(ATTEMPTS.last().unwrap().cpu_only);
     }
 
     #[test]
