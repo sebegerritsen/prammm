@@ -45,32 +45,16 @@ rm -rf "$iconset"
 # llama.cpp's server for Apple Silicon (Metal), with its libraries next to it.
 llama="$app/Contents/MacOS/llama"
 mkdir -p "$llama"
-# The "latest" release is not always one with every build: take the newest that has it.
-releases_json=$(curl -sSL ${GH_TOKEN:+-H "Authorization: Bearer $GH_TOKEN"} "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=30")
-found=$(printf '%s' "$releases_json" | python3 -c '
-import json, re, sys
-# The b-numbered builds are marked as pre-releases; they are what llama.cpp ships.
-for release in json.load(sys.stdin):
-    for a in release["assets"]:
-        name = a["name"].lower()
-        if "macos" in name and "arm64" in name and re.search(r"\.(zip|tar\.gz)$", name) and "xcframework" not in name:
-            print(release["tag_name"], a["browser_download_url"], a.get("digest") or "")
-            sys.exit()')
-if [ -z "$found" ]; then
-    echo "No recent llama.cpp release has a macOS arm64 build. Assets of the newest releases:" >&2
-    printf '%s' "$releases_json" | python3 -c '
-import json, sys
-data = json.load(sys.stdin)
-if isinstance(data, dict):
-    print(data)
-for release in data[:3] if isinstance(data, list) else []:
-    print(release["tag_name"], [a["name"] for a in release["assets"]])' >&2
-    exit 1
-fi
-read -r tag url digest <<< "$found"
+# A fixed build. From b13598 on, llama.cpp's Metal library no longer links MetalKit, and with it
+# CoreGraphics (ggml-org/llama.cpp#34287). Without CoreGraphics macOS can give a command line
+# program no GPU: on macOS 14 llama-server then stops with "failed to create command queue".
+# To take a newer build, change both lines; the check below says whether it links one of them.
+tag=b13597
+digest=3bbd1c19990ab24a46a4b1642ccaf8cb4aacd15b8ec00cf941d77dc30fb7d2d9
+url="https://github.com/ggml-org/llama.cpp/releases/download/$tag/llama-$tag-bin-macos-arm64.tar.gz"
 archive="$out/$(basename "$url")"
 curl -sSL --fail -o "$archive" "$url"
-if [[ "$digest" == sha256:* ]] && [ "$(shasum -a 256 "$archive" | cut -d' ' -f1)" != "${digest#sha256:}" ]; then
+if [ "$(shasum -a 256 "$archive" | cut -d' ' -f1)" != "$digest" ]; then
     echo "llama.cpp download is damaged" >&2
     exit 1
 fi
@@ -87,6 +71,10 @@ server=$(find "$unpacked" -name llama-server -type f | head -n 1)
 bin="$(dirname "$server")"
 cp "$server" "$llama/"
 find "$bin" -maxdepth 1 -name '*.dylib' -exec cp -R {} "$llama/" \;
+if ! otool -L "$llama/libggml-metal.dylib" | grep -qE '/(MetalKit|CoreGraphics)\.framework/'; then
+    echo "llama.cpp $tag links neither MetalKit nor CoreGraphics: no GPU on older macOS" >&2
+    exit 1
+fi
 licences="$app/Contents/Resources/llama-licences"
 mkdir -p "$licences"
 find "$unpacked" -iname 'LICENSE*' -type f -exec cp {} "$licences/" \;
@@ -118,6 +106,7 @@ done
 codesign --verify --deep --strict "$app"
 # Both start from inside the bundle (libraries found, signatures accepted).
 "$llama/llama-server" --version
+"$llama/llama-server" --list-devices
 "$app/Contents/MacOS/prammm" --version
 
 # The disk image: the app and a link to Applications in a window with our background.
