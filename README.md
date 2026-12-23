@@ -152,6 +152,7 @@ Meeting transcripts: meetings/INDEX.md (newest first). "Me" is me; "Others" is e
   Audio is deleted after `retention_days`; the rest is kept.
 - `%LOCALAPPDATA%\prammm\logs\prammm.log`: ids, timings and errors only. No titles or text.
   `llama-server.log` next to it is the summary model's own log of its last run.
+  If the model does not start on the GPU, Prammm tries the processor; the log then holds every try.
 
 ## Licence
 
