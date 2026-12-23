@@ -72,6 +72,15 @@ jobs:
           & $iscc "/DAppVersion=$version" "/DSourceDir=$PWD\dist" installer\prammm.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
 
+      # An older Prammm finds this installer in a pretend release and updates itself with it.
+      - name: Update
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          cargo build --locked --features update-test
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1 | tr -d '\r')
+          scripts/test-update.sh "dist-installer/Prammm-Setup-$version.exe" "$version"
+
       - uses: actions/upload-artifact@v4
         with:
           name: Prammm-Setup
@@ -89,6 +98,68 @@ jobs:
           else
             gh release create "${{ github.ref_name }}" dist-installer/*.exe --generate-notes
           fi
+
+  # Prammm on Windows installs an update only with this signature next to the installer. It is made
+  # with the key of the Apple certificate (the same secrets as in the Mac job), whose public half is
+  # installer/update-key.pem. Also on main, so a wrong key shows before a release.
+  sign-update:
+    needs: windows
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Prammm-Setup
+          path: dist-installer
+
+      - name: Sign
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -z "$MACOS_CERTIFICATE" ] || [ -z "$MACOS_CERTIFICATE_PASSWORD" ]; then
+            if [ "${{ github.ref_type }}" = tag ]; then
+              echo "::error::Without MACOS_CERTIFICATE and MACOS_CERTIFICATE_PASSWORD, Prammm on Windows can't update to this release"
+              exit 1
+            fi
+            echo "::warning::No certificate, so no signature for updates on Windows"
+            exit 0
+          fi
+          umask 077
+          keys="$RUNNER_TEMP/keys"
+          mkdir "$keys"
+          trap 'rm -rf "$keys"' EXIT
+          printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$keys/certificate.p12"
+          # Keychain Access writes the file with old ciphers, which OpenSSL 3 only reads with -legacy.
+          for legacy in "" -legacy; do
+            openssl pkcs12 -in "$keys/certificate.p12" -passin env:MACOS_CERTIFICATE_PASSWORD -nocerts -nodes $legacy \
+              -out "$keys/all.pem" 2> "$keys/error" && break
+          done
+          [ -s "$keys/all.pem" ] || { cat "$keys/error"; echo "::error::Cannot read MACOS_CERTIFICATE"; exit 1; }
+          # The file can hold more than one key: take the one Prammm knows.
+          awk -v dir="$keys" '/^-----BEGIN/ { file = sprintf("%s/key-%d.pem", dir, ++n) } file { print > file } /^-----END/ { close(file); file = "" }' "$keys/all.pem"
+          key=
+          for candidate in "$keys"/key-*.pem; do
+            if openssl pkey -in "$candidate" -pubout 2> /dev/null | diff -q - installer/update-key.pem > /dev/null; then
+              key="$candidate"
+            fi
+          done
+          if [ -z "$key" ]; then
+            echo "::error::The key in MACOS_CERTIFICATE is not installer/update-key.pem, so installed copies would refuse this release (see UPDATE_KEYS in src/update.rs)"
+            exit 1
+          fi
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          installer="dist-installer/Prammm-Setup-$version.exe"
+          scripts/sign-update.sh "$key" "$installer" "$version" > "$installer.sig"
+          echo "Signed Prammm-Setup-$version.exe"
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.ref_name }}" dist-installer/*.sig --clobber
 
   macos:
     # Apple Silicon. Process taps (the call audio) need macOS 14.4 on the Macs it runs on.
@@ -109,6 +180,18 @@ jobs:
 
       - name: Build
         run: cargo build --release --locked
+
+      # An older Prammm updates itself to a real release: the update insists on our signature, which
+      # pull requests can't make.
+      - name: Update
+        timeout-minutes: 15
+        run: |
+          image="$RUNNER_TEMP/Prammm-0.1.2.dmg"
+          curl -sSL --fail --retry 3 -o "$image" \
+            https://github.com/sebegerritsen/prammm/releases/download/v0.1.2/Prammm-0.1.2.dmg
+          PRAMMM_TEST_DMG="$image" PRAMMM_TEST_DMG_VERSION=0.1.2 cargo test --locked --lib installs_a_release -- --ignored
+          cargo build --locked --features update-test
+          scripts/test-update.sh "$image" 0.1.2
 
       # Signs with an Apple Developer ID and has Apple check the disk image (notarization), with
       # four repository secrets: MACOS_CERTIFICATE (the .p12 with certificate and key, base64),

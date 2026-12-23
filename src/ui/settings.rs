@@ -108,6 +108,7 @@ impl Settings {
                 self.recordings_section(ui);
                 self.summary_section(ui);
                 self.language_section(ui);
+                self.update_section(ui);
                 ui.add_space(20.0);
             });
         self.sync_text_boxes();
@@ -410,6 +411,15 @@ impl Settings {
                 radio(ui, language, "en".into(), "English");
                 radio(ui, language, "nl".into(), "Nederlands");
             });
+        });
+    }
+
+    fn update_section(&mut self, ui: &mut egui::Ui) {
+        section(ui, &tr!("Updates", "Updates"), |ui| {
+            checkbox(ui, &mut self.draft.auto_update, &tr!("Install new versions automatically, never during a call", "Installeer nieuwe versies automatisch, nooit tijdens een gesprek"));
+            ui.label(
+                RichText::new(tr!("This is version {}.", "Dit is versie {}.", env!("CARGO_PKG_VERSION"))).weak(),
+            );
         });
     }
 

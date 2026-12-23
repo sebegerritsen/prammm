@@ -114,6 +114,8 @@ enum DoctorCheck {
     Windows,
     /// Start the summary model and ask it one short question, to check it works and how fast.
     Summary,
+    /// Look for a newer version, download it and check its signature, without installing it.
+    Update,
     /// Count meetings per organizer tenant, to set `internal_tenant_ids` in the config.
     Tenants {
         #[arg(long, default_value_t = 60)]
@@ -141,6 +143,7 @@ fn main() -> Result<()> {
             DoctorCheck::Devices => doctor_devices(),
             DoctorCheck::Windows => doctor_windows(),
             DoctorCheck::Summary => doctor_summary(),
+            DoctorCheck::Update => doctor_update(),
             DoctorCheck::Tenants { days } => doctor_tenants(days),
         },
         Command::Run => run_console(),
@@ -553,6 +556,19 @@ fn doctor_summary() -> Result<()> {
         asked.elapsed().as_secs_f64(),
         answer["title"].as_str().unwrap_or_default()
     );
+    Ok(())
+}
+
+fn doctor_update() -> Result<()> {
+    println!("version:  {}", prammm::update::Version::current());
+    match prammm::update::can_update() {
+        Ok(()) => println!("updates:  this copy can update itself"),
+        Err(e) => println!("updates:  this copy does not update itself: {e:#}"),
+    }
+    match prammm::update::look("doctor")? {
+        Some(ready) => println!("newest:   {}, downloaded and checked", ready.version),
+        None => println!("newest:   nothing newer to install"),
+    }
     Ok(())
 }
 

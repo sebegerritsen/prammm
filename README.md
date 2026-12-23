@@ -98,6 +98,17 @@ search over titles, summaries and transcripts. For each call:
 - **File again** looks up the calendar again; **Summarise again** asks the model again.
 - **Open** and **Show in folder** open the filed transcript.
 
+## Updates
+
+Prammm looks on GitHub for a newer release a minute after it starts and every four hours, and
+installs it by itself. It waits until no call, recording, transcription or summary is going on, auto-recording isn't paused and
+the window is closed; it is back within a minute, with a notification. **Settings > Updates** turns
+this off. Version 0.1.4 is the first that does this, so older ones need one last install by hand.
+
+Before it installs a download, Prammm checks who made it: on a Mac Apple's signature, on Windows
+the `.sig` file next to the installer, against the key in `installer/update-key.pem`. A copy
+that was built from the repo doesn't update itself. `prammm doctor update` shows what it finds.
+
 ## Tray
 
 The tray icon (on a Mac: the menu bar icon) is the "17" stamp. Grey: watching. Red: recording. Green: transcribing or
@@ -120,6 +131,7 @@ current recording, and opens the last transcript, the inbox, the settings and th
 | `prammm doctor calendar` | Today's meetings as Prammm sees them |
 | `prammm doctor windows` | Teams window titles right now |
 | `prammm doctor watch` | Audio sessions every 2 s, to see what Prammm detects |
+| `prammm doctor update` | Look for a new version and check its signature, without installing it |
 | `prammm run` | The tray's service in a console, for debugging |
 
 ## Using meetings in Claude
@@ -162,6 +174,8 @@ Prammm is under the [MIT licence](LICENSE).
 installers include it. `scripts/make-notices.sh` writes it again after a dependency changes.
 
 ## Privacy
+
+The check for updates asks GitHub for the list of releases, and sends nothing about you or your calls.
 
 Telling the other participants that the call is recorded is up to you. Transcripts filed in
 OneDrive folders sync with them; put shared folders in `exclude`.

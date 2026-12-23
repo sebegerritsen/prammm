@@ -3,7 +3,7 @@
 #![windows_subsystem = "windows"]
 
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use global_hotkey::hotkey::HotKey;
@@ -15,7 +15,7 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEv
 use prammm::service::{self, Command, Status};
 use prammm::config::Config;
 use prammm::recorder::CallMeta;
-use prammm::{lang, logging, paths, platform, shortcut, tr};
+use prammm::{lang, logging, paths, platform, shortcut, tr, update};
 
 #[cfg(target_os = "macos")]
 #[path = "../tray/macos.rs"]
@@ -24,21 +24,39 @@ mod os;
 #[path = "../tray/windows.rs"]
 mod os;
 
+/// How often a waiting update asks whether it suits now.
+const UPDATE_RETRY: Duration = Duration::from_secs(20);
+
 fn main() {
     if let Err(e) = logging::init() {
         eprintln!("cannot open the log: {e:#}");
     }
-    if let Err(e) = run() {
+    if let Err(e) = start() {
         error!("tray stopped: {e:#}");
     }
 }
 
-fn run() -> Result<()> {
+fn start() -> Result<()> {
     // One instance only: a second start just exits.
-    let Some(_instance) = os::single_instance()? else {
+    let Some(instance) = os::single_instance()? else {
         info!("already running; exiting");
         return Ok(());
     };
+    // It comes back when it made way for an update. By then the icon and the shortcut are gone,
+    // so they are free for the new version.
+    let Some(ready) = run()? else {
+        return Ok(());
+    };
+    if let Err(e) = ready.install() {
+        error!("update: {e:#}");
+    }
+    // The new version, or this one again when the update failed.
+    drop(instance);
+    update::restart_tray().context("cannot start Prammm again")
+}
+
+/// The tray, until the user quits (None) or an update can be installed.
+fn run() -> Result<Option<update::Ready>> {
     // macOS: a menu bar app without a Dock icon, started at login.
     os::init();
 
@@ -103,6 +121,10 @@ fn run() -> Result<()> {
         os::download_models();
     }
 
+    if let Some(message) = update::message_after_start() {
+        os::notify(&message);
+    }
+
     let icons = Icons::new()?;
     let tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
@@ -124,6 +146,11 @@ fn run() -> Result<()> {
                 error!("service stopped: {e:#}");
             }
         })?;
+
+    let (update_tx, update_rx) = mpsc::channel();
+    std::thread::Builder::new().name("update".into()).spawn(move || update::watch(update_tx))?;
+    let mut update = None;
+    let mut update_asked = Instant::now();
 
     // The shortcut is registered on this thread, whose message loop receives it.
     let mut hotkey = Shortcut::new();
@@ -209,7 +236,7 @@ fn run() -> Result<()> {
                 let _ = std::fs::write(paths::ui_quit_flag(), b"");
                 let _ = command_tx.send(Command::Quit);
                 let _ = service.join();
-                return Ok(());
+                return Ok(None);
             }
         }
 
@@ -231,9 +258,25 @@ fn run() -> Result<()> {
             last_status = status;
         }
 
+        if let Ok(ready) = update_rx.try_recv() {
+            update = Some(ready);
+        }
+        // An update waits until nothing is going on and the window is closed. The service has
+        // the last word: it only stops when there is no call.
+        if update.is_some() && last_status == Status::Idle && update_asked.elapsed() >= UPDATE_RETRY {
+            update_asked = Instant::now();
+            if !os::window_open()
+                && !os::downloading_models()
+                && Config::load_or_create().is_ok_and(|c| c.auto_update)
+            {
+                let _ = command_tx.send(Command::QuitForUpdate);
+            }
+        }
         if service.is_finished() {
-            error!("the service thread ended unexpectedly");
-            return Ok(());
+            if update.is_none() {
+                error!("the service thread ended unexpectedly");
+            }
+            return Ok(update);
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -270,6 +313,14 @@ struct Shortcut {
     text: Option<String>,
     registered: Option<HotKey>,
     checked: Option<std::time::Instant>,
+}
+
+impl Drop for Shortcut {
+    fn drop(&mut self) {
+        if let (Some(manager), Some(hotkey)) = (&self.manager, self.registered.take()) {
+            let _ = manager.unregister(hotkey);
+        }
+    }
 }
 
 impl Shortcut {
