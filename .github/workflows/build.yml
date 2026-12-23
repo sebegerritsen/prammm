@@ -196,6 +196,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/make-macos-app.sh --no-build
 
+      # Loads the real summary model with the app from the disk image. The second run has an
+      # llama-server that stops unless it may stay off the GPU: Prammm must get past that.
+      - name: Summary model
+        timeout-minutes: 20
+        run: |
+          mkdir "$RUNNER_TEMP/image" "$RUNNER_TEMP/app"
+          hdiutil attach dist-macos/*.dmg -nobrowse -readonly -mountpoint "$RUNNER_TEMP/image" > /dev/null
+          cp -R "$RUNNER_TEMP/image/Prammm.app" "$RUNNER_TEMP/app/"
+          hdiutil detach "$RUNNER_TEMP/image" > /dev/null
+          macos="$RUNNER_TEMP/app/Prammm.app/Contents/MacOS"
+          data="$HOME/Library/Application Support/prammm"
+          mkdir -p "$data/models"
+          curl -sSL --fail --retry 3 -o "$data/models/Qwen3.5-4B-Q4_K_M.gguf" \
+            https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf
+          sw_vers -productVersion
+          "$macos/prammm" doctor summary || { cat "$data/logs/llama-server.log"; exit 1; }
+          mv "$macos/llama/llama-server" "$macos/llama/llama-server-real"
+          printf '%s\n' '#!/bin/bash' \
+            'case "$*" in *"--device none"*) exec "$(dirname "$0")/llama-server-real" "$@" ;; esac' \
+            'echo "error: no GPU in this test"; exit 1' > "$macos/llama/llama-server"
+          chmod +x "$macos/llama/llama-server"
+          "$macos/prammm" doctor summary || { cat "$data/logs/llama-server.log"; exit 1; }
+          grep -q -- '--- on the processor' "$data/logs/llama-server.log"
+
       - name: Remove the signing certificate
         if: always() && github.event_name != 'pull_request'
         run: |
